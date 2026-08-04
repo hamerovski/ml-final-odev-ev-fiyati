@@ -1,0 +1,543 @@
+
+==========================================================================
+1. VERİ SETİNE İLK BAKIŞ
+==========================================================================
+Problem: Bir evin özelliklerinden satış fiyatını tahmin etmek.
+Hedef değişken: SalePrice (dolar cinsinden satış fiyatı)
+Problem türü: REGRESYON  --  hedef sürekli bir sayı olduğu için.
+
+Satır sayısı: 2930, sütun sayısı: 82
+
+İlk 5 satır (yer kaplamasın diye ilk 10 sütun):
+   Order        PID  MS SubClass MS Zoning  Lot Frontage  Lot Area Street Alley Lot Shape Land Contour
+0      1  526301100           20        RL         141.0     31770   Pave   NaN       IR1          Lvl
+1      2  526350040           20        RH          80.0     11622   Pave   NaN       Reg          Lvl
+2      3  526351010           20        RL          81.0     14267   Pave   NaN       IR1          Lvl
+3      4  526353030           20        RL          93.0     11160   Pave   NaN       Reg          Lvl
+4      5  527105010           60        RL          74.0     13830   Pave   NaN       IR1          Lvl
+
+Veri tipleri:
+  str                                  43 sütun
+  int64                                28 sütun
+  float64                              11 sütun
+
+Sayısal sütunlarda temel istatistikler (birkaç önemlisi):
+       SalePrice  Gr Liv Area  Lot Area  Overall Qual  Year Built  Total Bsmt SF  Garage Area
+count     2930.0       2930.0    2930.0        2930.0      2930.0         2929.0       2929.0
+mean    180796.1       1499.7   10147.9           6.1      1971.4         1051.6        472.8
+std      79886.7        505.5    7880.0           1.4        30.2          440.6        215.0
+min      12789.0        334.0    1300.0           1.0      1872.0            0.0          0.0
+25%     129500.0       1126.0    7440.2           5.0      1954.0          793.0        320.0
+50%     160000.0       1442.0    9436.5           6.0      1973.0          990.0        480.0
+75%     213500.0       1742.8   11555.2           7.0      2001.0         1302.0        576.0
+max     755000.0       5642.0  215245.0          10.0      2010.0         6110.0       1488.0
+
+Hedef değişken SalePrice:
+  ortalama : $180,796
+  medyan   : $160,000
+  en düşük : $12,789
+  en yüksek: $755,000
+  çarpıklık (skewness): 1.744
+
+Çarpıklık +1.74. Yani dağılım sağa uzun kuyruklu: evlerin çoğu
+ortalama fiyat bandında toplanmış, birkaç lüks ev kuyruğu uzatıyor.
+Bu ileride hedefe log dönüşümü uygulamamın sebebi olacak (bkz. bölüm 9).
+
+==========================================================================
+2. EKSİK DEĞER KONTROLÜ
+==========================================================================
+Eksik değer içeren sütun sayısı: 27
+
+sütun                  eksik     oran
+-------------------------------------
+Pool QC                 2917   99.56%
+Misc Feature            2824   96.38%
+Alley                   2732   93.24%
+Fence                   2358   80.48%
+Mas Vnr Type            1775   60.58%
+Fireplace Qu            1422   48.53%
+Lot Frontage             490   16.72%
+Garage Qual              159    5.43%
+Garage Cond              159    5.43%
+Garage Yr Blt            159    5.43%
+Garage Finish            159    5.43%
+Garage Type              157    5.36%
+Bsmt Exposure             83    2.83%
+BsmtFin Type 2            81    2.76%
+Bsmt Cond                 80    2.73%
+Bsmt Qual                 80    2.73%
+BsmtFin Type 1            80    2.73%
+Mas Vnr Area              23    0.78%
+Bsmt Full Bath             2    0.07%
+Bsmt Half Bath             2    0.07%
+BsmtFin SF 1               1    0.03%
+BsmtFin SF 2               1    0.03%
+Electrical                 1    0.03%
+Total Bsmt SF              1    0.03%
+Bsmt Unf SF                1    0.03%
+Garage Area                1    0.03%
+Garage Cars                1    0.03%
+
+Buradaki asıl mesele şu: bu eksiklerin çoğu gerçekten "bilinmiyor" değil.
+Pool QC (havuz kalitesi) sütununun %99.6'sı boş, çünkü evlerin %99.6'sında
+havuz yok. Veri setini hazırlayanlar "havuz yok" bilgisini boş hücre olarak
+bırakmış. Aynısı Alley, Fence, Fireplace Qu, Garage* ve Bsmt* sütunları için
+de geçerli.
+
+Bunu tahmin olarak bırakmak istemedim, kontrol ettim:
+  Pool QC        boş olan 2917 evin %100.0'inde havuz alanı = 0
+  Garage Type    boş olan  157 evin %100.0'inde garaj alanı = 0
+  Fireplace Qu   boş olan 1422 evin %100.0'inde şömine sayısı = 0
+
+Hipotez doğrulandı: boşluk "yok" demek. O yüzden bu sütunları medyan/mod ile
+doldurmak yanlış olur, "Yok" diye ayrı bir kategori vermek doğrusu. Böylece
+model "havuzu olmayan ev" ile "havuzu olup kalitesi bilinmeyen ev" arasındaki
+farkı öğrenebiliyor.
+
+Geri kalan gerçek eksikler:
+  - Lot Frontage (%16.7): caddeye bakan cephe uzunluğu, gerçekten kayıp veri.
+    Pipeline içinde medyanla dolduruyorum.
+  - Mas Vnr Area, Bsmt* sayısalları, Electrical, Garage Cars/Area: 1-23 satır,
+    yok denecek kadar az. Sayısallar medyanla, kategorikler mod ile.
+Doldurma işlemlerini Pipeline içinde yapıyorum ki medyan sadece train
+verisinden hesaplansın, validation/test sızıntısı olmasın.
+
+'Yok' kategorisi atandıktan sonra kalan eksik hücre: 524
+(Bunlar Pipeline içindeki imputer ile doldurulacak.)
+
+==========================================================================
+3. AYKIRI DEĞER İNCELEMESİ
+==========================================================================
+Alan-fiyat ilişkisine bakınca 4000 sqft üstü 5 ev göze çarpıyor:
+
+      Gr Liv Area  Overall Qual Sale Condition  SalePrice
+1498         5642            10        Partial     160000
+2180         5095            10        Partial     183850
+2181         4676            10        Partial     184750
+1760         4476            10        Abnorml     745000
+1767         4316            10         Normal     755000
+
+Bunların hepsi aynı değil, ikiye ayrılıyor:
+
+  - 2 tanesi ($745,000 ve $755,000) gerçekten büyük ve gerçekten pahalı.
+    Alan-fiyat doğrusunu bozmuyorlar, sadece dağılımın ucundalar. Bunlar
+    veri setinin gerçeğinin bir parçası, sildiğimde model üst segmentte
+    kör kalır. Tuttum.
+
+  - 3 tanesi 4500-5600 sqft olmasına rağmen $160-185 bin bandında satılmış.
+    Sale Condition sütunları "Partial", yani ev daha bitmeden, muhtemelen
+    müteahhitle yapılan bir anlaşmayla el değiştirmiş. Bunlar normal bir
+    piyasa satışı değil. Model bunlardan "büyük ev = ucuz ev" gibi yanlış
+    bir sinyal öğrenir. Sildim.
+
+Not: Veri setini yayınlayan De Cock da makalesinde 4000 sqft üstü evlerin
+çıkarılmasını öneriyor. Ben biraz daha seçici davranıp sadece anormal
+fiyatlı 3 tanesini çıkardım.
+
+Diğer sütunlarda da IQR'a göre aykırı görünen çok değer var (Lot Area'da
+yüzlerce). Ama onlara dokunmadım: büyük arsalı ev gerçekten var ve pahalı
+olması normal. Aykırı değer her zaman hata demek değil; burada silme
+kriterim "veri hatalı ya da piyasa dışı" olması, "sayı büyük" olması değil.
+
+Silinen satır: 3   Kalan satır: 2927
+
+==========================================================================
+4. KATEGORİK DEĞİŞKENLERİN KODLANMASI
+==========================================================================
+Kategorik sütunları tek bir yöntemle kodlamak bu veri setinde doğru
+olmuyor, çünkü iki farklı tür var:
+
+  1) SIRALI (ordinal) sütunlar. Kalite değerlendirmeleri hep aynı ölçekte:
+     Ex > Gd > TA > Fa > Po. Burada bir sıralama var ve bu sıralama fiyatla
+     doğrudan ilişkili. Bunları one-hot yapsam sıralama bilgisi kaybolur ve
+     boş yere sütun sayısı şişer. Elle sayısal karşılık verdim (Yok=0 ... Ex=5).
+
+  2) SIRASIZ (nominal) sütunlar. Neighborhood, Roof Style, Sale Type gibi.
+     Bunlarda doğal bir sıra yok, "Somerst mahallesi 3, Edwards 5" demek
+     anlamsız olurdu. Bunlara One-Hot Encoding uyguladım.
+
+Sıralı kodlanan sütun sayısı : 21
+Örnek - Kitchen Qual (mutfak kalitesi) sıralı koda çevrildikten sonra
+ortalama satış fiyatı:
+  1 (Po ):   $107,500   (   1 ev)
+  2 (Fa ):   $105,907   (  70 ev)
+  3 (TA ):   $139,550   (1494 ev)
+  4 (Gd ):   $210,836   (1160 ev)
+  5 (Ex ):   $339,732   ( 202 ev)
+Kodlar arttıkça fiyat düzenli artıyor, yani sıralama mantıklı.
+
+One-Hot uygulanacak sırasız sütun sayısı: 22
+   MS Zoning, Street, Alley, Land Contour, Lot Config, Neighborhood, Condition 1, Condition 2 ...
+
+==========================================================================
+5. ÖZNİTELİK ÜRETİMİ
+==========================================================================
+Ham sütunlar bilgiyi parça parça tutuyor. Ev alanı 3 ayrı sütuna,
+banyo sayısı 4 ayrı sütuna dağılmış durumda. Bunları birleştirip modele daha
+doğrudan sinyal veren 6 yeni değişken ürettim.
+
+yeni değişken        fiyatla korelasyon
+---------------------------------------
+toplam_alan                       0.832
+ev_yasi                          -0.559
+tadilat_yasi                     -0.535
+toplam_banyo                      0.639
+toplam_veranda                    0.386
+kalite_x_alan                     0.878
+
+Karşılaştırma için ham sütunların korelasyonları:
+  Gr Liv Area   : 0.727
+  Total Bsmt SF : 0.661
+  Year Built    : 0.559
+  Full Bath     : 0.546
+
+En çok işe yarayanı kalite_x_alan oldu (0.878), tek başına en güçlü
+ham sütun olan Overall Qual'ı (0.803) geçiyor. toplam_alan da parçalarının
+hepsinden (0.646 ve 0.661) daha iyi. toplam_veranda beklediğim kadar iyi
+çıkmadı, korelasyonu düşük ama zararı yok, öznitelik seçimi adımı gereksizse
+zaten eleyecek.
+
+==========================================================================
+6. TRAIN / VALIDATION / TEST BÖLME
+==========================================================================
+train      :  1755 satır  (%60)
+validation :   586 satır  (%20)
+test       :   586 satır  (%20)
+
+Üç kümenin fiyat dağılımı (stratify çalışmış mı kontrolü):
+küme             ortalama       medyan          std
+--------------------------------------------------
+train            $180,382     $160,000      $77,530
+validation       $181,884     $160,000      $86,924
+test             $180,970     $161,875      $79,827
+
+Test setine bundan sonra model seçimi bitene kadar dokunmuyorum.
+
+==========================================================================
+7. ÖN İŞLEME VE ÖLÇEKLEME
+==========================================================================
+Sayısal sütun   : 63
+Kategorik sütun : 22
+
+Ölçekleme konusunda tek bir pipeline kurmadım, iki tane kurdum:
+
+  - Doğrusal modeller (Linear, Ridge, Lasso) ölçeklemeye MUHTAÇ. Lot Area
+    binlerle, Overall Qual 1-10 arasında ölçülüyor. Ridge/Lasso'nun ceza
+    terimi katsayıların büyüklüğüne bakıyor, ölçekler farklıysa ceza adil
+    dağılmaz ve büyük ölçekli değişken haksız yere ezilir.
+
+  - Ağaç tabanlı modeller (Random Forest, HistGradientBoosting) ölçeklemeye
+    duyarsız. Ağaç "Lot Area > 8000 mü" diye eşik arıyor, o eşiği veriyi
+    100'e bölsem de aynı yerde bulur. Bu modellere gereksiz StandardScaler
+    takmadım.
+
+Ödevde "gerekli modeller için ölçekleme uygulayın" denmiş, ben de gerekli
+olanı ve olmayanı ayırdım.
+
+One-Hot sonrası öznitelik sayısı: 85 -> 228
+
+==========================================================================
+8. ÖZNİTELİK SEÇİMİ
+==========================================================================
+İki yaklaşım denedim:
+
+  a) Korelasyon analizi - hangi değişkenler fiyatla ilişkili, hangileri
+     birbirinin kopyası? Sadece bakmak için, eleme buradan yapılmadı.
+  b) Lasso tabanlı seçim - asıl uyguladığım yöntem. Lasso işe yaramayan
+     değişkenlerin katsayısını tam sıfıra çektiği için doğal bir eleyici.
+
+Fiyatla en güçlü ilişkili 12 sayısal değişken:
+  + kalite_x_alan        0.872
+  + toplam_alan          0.828
+  + Overall Qual         0.810
+  + Exter Qual           0.714
+  + Gr Liv Area          0.708
+  + Kitchen Qual         0.682
+  + Garage Area          0.663
+  + Garage Cars          0.662
+  + Total Bsmt SF        0.662
+  + 1st Flr SF           0.646
+  + toplam_banyo         0.633
+  + Bsmt Qual            0.615
+
+Birbiriyle çok yüksek korelasyonlu (>0.85) çiftler:
+  Year Built <-> ev_yasi: 0.999
+  Year Remod/Add <-> tadilat_yasi: 0.998
+  Garage Qual <-> Garage Cond: 0.946
+  Pool Area <-> Pool QC: 0.910
+  Gr Liv Area <-> kalite_x_alan: 0.908
+  Garage Cars <-> Garage Area: 0.894
+  toplam_alan <-> kalite_x_alan: 0.870
+  Fireplaces <-> Fireplace Qu: 0.857
+  Gr Liv Area <-> toplam_alan: 0.853
+  Year Built <-> Garage Yr Blt: 0.852
+  Garage Yr Blt <-> ev_yasi: 0.851
+
+Beklenen bir sonuç, çünkü bu çiftlerin bir kısmını ben ürettim (toplam_alan
+zaten 1st Flr SF'i içeriyor). Doğrusal modellerde bu çoklu doğrusal bağlantı
+(multicollinearity) katsayıları oynak yapıyor. Ridge'i kullanma sebeplerimden
+biri de bu: L2 cezası korelasyonlu değişkenler arasında ağırlığı paylaştırıp
+katsayıları stabil tutuyor.
+
+Lasso tabanlı seçim:
+  228 öznitelikten 80 tanesi seçildi (148 tanesi elendi)
+  Yani özniteliklerin yaklaşık %65'ı fiyat tahminine katkı vermiyor.
+
+  Seçimin gerçekten faydalı olup olmadığını aşağıda (bölüm 9) Ridge ile
+  seçimli ve seçimsiz karşılaştırarak ölçtüm; sonuca göre karar verdim.
+
+==========================================================================
+9. HEDEF DÖNÜŞÜMÜ (LOG) KARARI
+==========================================================================
+Bölüm 1'de fiyat dağılımının sağa çarpık olduğunu görmüştüm (+1.74).
+Bunun modele iki zararı var: doğrusal modeller hatayı kare alarak cezalandırdığı
+için pahalı evlerdeki büyük mutlak hatalar tüm modeli o birkaç eve doğru çekiyor;
+ayrıca fiyat gerçekte çarpımsal davranıyor (bir oda eklemek fiyatı sabit bir
+miktar değil, yaklaşık bir yüzde artırıyor).
+
+log1p ile dönüştürünce çarpıklık 1.451 -> -0.200 oluyor.
+
+Bu yüzden modelleri log(fiyat) üzerinde eğitiyorum. Ama sonuçları expm1 ile
+dolara geri çevirip öyle raporluyorum, çünkü "ortalama 0.11 log birim hata"
+kimseye bir şey ifade etmez, "$16,000 hata" eder.
+
+==========================================================================
+10. MODEL EĞİTİMİ VE ÇAPRAZ DOĞRULAMA
+==========================================================================
+Beş model eğitiyorum. Her biri için hem 5 katlı çapraz doğrulama (train
+üzerinde) hem de validation seti skoru hesaplıyorum.
+
+  Linear Regression        CV R2 = 0.8828 (+/- 0.0148)   val R2 = 0.9254
+  Ridge (alpha=10)         CV R2 = 0.9187 (+/- 0.0113)   val R2 = 0.9393
+  Lasso (alpha=0.001)      CV R2 = 0.9193 (+/- 0.0132)   val R2 = 0.9385
+  Random Forest            CV R2 = 0.8956 (+/- 0.0156)   val R2 = 0.8531
+  HistGradientBoosting     CV R2 = 0.9138 (+/- 0.0149)   val R2 = 0.8897
+
+==========================================================================
+11. VALIDATION KARŞILAŞTIRMASI
+==========================================================================
+Metrikleri iki ölçekte birden veriyorum, çünkü ikisi farklı şey söylüyor:
+
+  - "(log)" sütunları modelin eğitildiği log ölçeğinde. CV ile validation'ı
+    karşılaştırmak için doğru olan bunlar (ikisi de aynı birimde).
+  - MAE / RMSE / val R2 ise expm1 ile dolara geri çevrilmiş tahminlerden.
+    Yorumlanabilir olan bunlar; müdür "modelin hatası ne kadar" diye sorunca
+    verilecek cevap $ cinsinden.
+
+Dolara çevirince pahalı evlerdeki hatalar büyüdüğü için sıralama değişebiliyor,
+aşağıda tam olarak bu oluyor.
+
+(MAE ve RMSE dolar cinsinden, düşük olan iyi. R2 yüksek olan iyi.)
+
+                      CV R2 (log)  CV std  val R2 (log)  val MAE val RMSE  val R2
+model                                                                            
+Linear Regression          0.8828  0.0148        0.8786  $14,871  $23,727  0.9254
+Ridge (alpha=10)           0.9187  0.0113        0.9129  $13,921  $21,392  0.9393
+Lasso (alpha=0.001)        0.9193  0.0132        0.9143  $14,094  $21,545  0.9385
+Random Forest              0.8956  0.0156        0.8888  $17,621  $33,282  0.8531
+HistGradientBoosting       0.9138  0.0149        0.8988  $15,585  $28,841  0.8897
+
+Validation R2'sine göre en iyi model: Ridge (alpha=10)
+
+Dikkatimi çeken şey ağaç modellerinin iki ölçek arasındaki farkı. Random Forest
+log ölçeğinde fena değil ama dolara çevirince belirgin şekilde geriye düşüyor.
+Sebebini düşündüm: ağaçlar eğitim verisinde gördükleri değer aralığının dışına
+çıkamıyor, tahminleri hep yapraklardaki ortalamalar. Pahalı evlerde bu yüzden
+sistematik olarak düşük tahmin veriyorlar ve dolar cinsinden hata orada patlıyor.
+Ridge/Lasso ise doğrusal olduğu için aralığın dışına rahatça uzanabiliyor.
+Bu veri setinde fiyat, alan ve kaliteyle zaten büyük ölçüde doğrusal (log
+ölçeğinde) ilişkili olduğu için doğrusal modeller burada avantajlı.
+
+Öznitelik seçimi işe yaradı mı? (Ridge ile, 5 katlı CV):
+  tüm öznitelikler   : CV R2 = 0.9187
+  Lasso ile seçilmiş : CV R2 = 0.9197
+  -> Seçim +0.0010 kazandırdı. Az sayıda öznitelikle aynı ya da
+     daha iyi sonuç almak tercih edilir (daha basit, daha hızlı model).
+
+==========================================================================
+12. HİPERPARAMETRE AYARLAMA (GridSearchCV)
+==========================================================================
+En iyi çıkan model: Ridge (alpha=10). Bunun hiperparametrelerini Grid Search
+ile ayarlıyorum. Arama train verisi üzerinde 5 katlı CV ile yapılıyor,
+validation ve test setlerine hiç bakılmıyor.
+
+Denenen kombinasyon sayısı: 7
+En iyi CV R2  : 0.9196
+En iyi parametreler:
+  alpha                = 30.0
+
+Elle seçtiğim ayarlarla CV R2 : 0.9187
+Grid Search sonrası CV R2     : 0.9196
+Kazanç                        : +0.0008
+
+Kazanç küçük çıktı. Ridge'in tek ayarlanabilir parametresi alpha, yani ceza
+katsayısı, ve alpha'ya karşı skor eğrisi bu veri setinde oldukça düz. Aşağıda
+denenen değerlerin hepsini yazdırıyorum, farkın ne kadar küçük olduğu orada
+görülüyor:
+  alpha=   0.1  CV R2 = 0.8966
+  alpha=   1.0  CV R2 = 0.9109
+  alpha=   5.0  CV R2 = 0.9170
+  alpha=  10.0  CV R2 = 0.9187
+  alpha=  30.0  CV R2 = 0.9196  <- seçilen
+  alpha= 100.0  CV R2 = 0.9173
+  alpha= 300.0  CV R2 = 0.9119
+
+Buradan çıkardığım sonuç şu: bu problemde asıl işi hiperparametre değil, veri
+hazırlığı yapıyor. Log dönüşümü tek başına Grid Search'ten kat kat fazla
+kazandırdı. Ayarlama yine de boşuna değil, "elle seçtiğim değer kötü değilmiş"
+bilgisini ölçerek veriyor.
+
+==========================================================================
+13. TEST SETİ DEĞERLENDİRMESİ
+==========================================================================
+Model: Ridge (alpha=30.0)  (Grid Search ile ayarlanmış)
+Son eğitim: train + validation = 2341 satır
+Test edilen: 586 satır
+
+  MAE  : $12,957
+  MSE  : 361,503,943
+  RMSE : $19,013
+  R2   : 0.9432
+
+Test setindeki ortalama ev fiyatı $180,970. MAE bunun
+%7.2'si kadar, yani model bir evin fiyatını ortalama $12,957 şaşırıyor.
+R2 = 0.9432, yani fiyattaki değişkenliğin yaklaşık %94 kadarını açıklıyor.
+
+RMSE ($19,013) MAE'den ($12,957) belirgin şekilde büyük.
+Bu, hataların çoğunun küçük olduğunu ama birkaç evde çok büyük
+saptığımızı söylüyor; RMSE büyük hataları kare alarak cezalandırıyor.
+
+Yüzdesel hataya bakınca:
+  tahminlerin %74.2'si gerçek fiyatın %10 bandı içinde
+  tahminlerin %93.2'si gerçek fiyatın %20 bandı içinde
+  medyan yüzdesel hata: %5.7
+
+En kötü 5 tahmin:
+      gerçek     tahmin        fark  satış tipi  alan kal.
+    $150,000   $314,867    $164,867  Family      2944    9
+    $362,500   $279,306    $-83,194  Normal      2349    8
+    $475,000   $396,889    $-78,111  Normal      3608   10
+    $228,950   $306,212     $77,262  Normal      1786    5
+    $328,900   $252,492    $-76,408  Abnorml     1709    9
+
+En büyük hatayı incelemeye değer buldum: 2944 sqft, kalite 9, iyi bir mahallede
+bir ev $150,000'a satılmış, model $315,000 demiş. Baktığımda satış tipinin
+"Family" olduğunu gördüm, yani ev aile içinde devredilmiş. Model evin piyasa
+değerini muhtemelen doğru tahmin ediyor; asıl "yanlış" olan satış fiyatı,
+çünkü o fiyat piyasada oluşmamış.
+
+Bunu genelleyip satış tipine göre ortalama mutlak hataya baktım:
+
+  satış tipi    ortalama hata   adet
+  ----------------------------------
+  Normal              $11,989    470
+  Partial             $13,973     61
+  Abnorml             $17,940     39
+  AdjLand             $22,450      2
+  Alloca              $23,054      5
+  Family              $27,356      9
+
+Normal satışlarda hata belirgin şekilde düşük. Piyasa dışı satışlarda (Family,
+Abnorml gibi) model daha çok şaşırıyor. Bu bir model kusurundan çok verinin
+gerçeği: satış fiyatı her zaman evin değerini yansıtmıyor. Gerçek bir projede
+bu satırları ya eğitim dışında bırakırdım ya da satış tipini modele daha güçlü
+şekilde verirdim.
+
+Bir uyarı da kendime: Sale Condition aslında evin değil, satışın özelliği.
+Elimde tuttum çünkü satış anında bu bilgi zaten biliniyor (icradan mı satılıyor,
+normal ilan mı). Ama "henüz satılmamış bir evi fiyatlandır" senaryosunda bu
+sütun elde olmaz, o yüzden böyle bir kullanımda modeli bu sütun olmadan tekrar
+eğitmek gerekir.
+
+==========================================================================
+14. AÇIKLANABİLİRLİK - MODEL NEYE BAKIYOR? (bonus)
+==========================================================================
+Permutation importance kullandım. Mantığı basit: bir sütunun değerlerini
+rastgele karıştırıp o sütunu anlamsızlaştırıyorsun, sonra modelin skoru ne kadar
+düştüğüne bakıyorsun. Çok düştüyse o değişken önemliydi.
+
+Ağaç modellerinin kendi feature_importances_ değeri yerine bunu tercih etmemin
+sebebi, o değerin çok kategorili değişkenleri şişirmeye eğilimli olması.
+Permutation importance doğrudan "tahmin gücü" ölçüyor ve test setinde
+hesaplandığı için ezberi de yakalar.
+
+En önemli 15 değişken:
+
+  # değişken                    önem
+-------------------------------------
+  1 Overall Qual              0.0964
+  2 Gr Liv Area               0.0471
+  3 toplam_alan               0.0270 *
+  4 Overall Cond              0.0202
+  5 1st Flr SF                0.0196
+  6 2nd Flr SF                0.0153
+  7 Neighborhood              0.0079
+  8 kalite_x_alan             0.0058 *
+  9 Sale Condition            0.0057
+ 10 ev_yasi                   0.0054 *
+ 11 Year Built                0.0054
+ 12 Functional                0.0053
+ 13 BsmtFin SF 1              0.0030
+ 14 Lot Area                  0.0021
+ 15 Bsmt Exposure             0.0020
+
+(* işaretliler benim ürettiğim değişkenler)
+
+Ürettiğim 6 değişkenden 3 tanesi ilk 15'e girdi: toplam_alan, kalite_x_alan, ev_yasi
+
+Permutation importance "önemli" diyor ama "hangi yönde" demiyor. Yönü görmek
+için Ridge'in katsayılarına bakıyorum. Değişkenler ölçeklendiği için
+katsayılar doğrudan karşılaştırılabilir. Hedef log(fiyat) olduğu için
+katsayıyı yüzde etki gibi okuyabiliyorum.
+
+Fiyatı en çok DÜŞÜREN 6 değişken:
+  MS Zoning_C (all)                  -0.0842  (~%-8.1)
+  Neighborhood_MeadowV               -0.0784  (~%-7.5)
+  Sale Condition_Abnorml             -0.0775  (~%-7.5)
+  MS Zoning_A (agr)                  -0.0714  (~%-6.9)
+  Exterior 1st_AsbShng               -0.0564  (~%-5.5)
+  kalite_x_alan                      -0.0533  (~%-5.2)
+
+Fiyatı en çok ARTIRAN 6 değişken:
+  Overall Qual                       +0.1044  (~%+11.0)
+  Neighborhood_GrnHill               +0.0781  (~%+8.1)
+  Gr Liv Area                        +0.0748  (~%+7.8)
+  Neighborhood_Crawfor               +0.0732  (~%+7.6)
+  toplam_alan                        +0.0605  (~%+6.2)
+  Exterior 1st_BrkFace               +0.0604  (~%+6.2)
+
+Yön olarak beklediğim gibi: genel kalite, yaşam alanı ve toplam alan fiyatı
+yukarı çekiyor. Mahalle etkisi de net görünüyor.
+
+Ama burada dürüst olmam gereken bir nokta var: kalite_x_alan'ın katsayısı
+-0.0533 çıkıyor, yani NEGATİF. Halbuki bölüm 5'te bu değişkenin fiyatla
+korelasyonu +0.86'ydı, tek başına en güçlü öznitelikti.
+
+Çelişki değil, çoklu doğrusal bağlantının (multicollinearity) klasik belirtisi:
+kalite_x_alan zaten Overall Qual ile Gr Liv Area'nın çarpımı, yani ikisiyle de
+çok yüksek korelasyonlu. Model üçünü aynı anda görünce toplam etkiyi aralarında
+paylaştırıyor ve tek tek katsayıların işareti anlamını yitiriyor.
+
+Çıkarılacak ders: korelasyonlu değişkenlerin bulunduğu bir modelde katsayıyı
+"bu değişken fiyatı düşürüyor" diye okumak yanlış olur. O yüzden değişken
+önemini permutation importance ile ölçtüm, katsayıyı sadece destekleyici
+bilgi olarak kullandım.
+
+==========================================================================
+15. ÖZET
+==========================================================================
+Problem türü      : Regresyon (ev fiyatı tahmini)
+Veri              : Ames Housing, 2927 ev, 85 öznitelik
+Seçilen model     : Ridge (alpha=30.0)
+Test R2           : 0.9432
+Test MAE          : $12,957
+Test RMSE         : $19,013
+
+Grafikler 'gorseller/' klasörüne kaydedildi:
+  aykiri_degerler.png    - alan-fiyat dağılımı ve silinen 3 aykırı ev
+  hedef_dagilimi.png     - log dönüşümü öncesi/sonrası fiyat dağılımı
+  model_karsilastirma.png- 5 modelin validation R2 karşılaştırması
+  test_tahminleri.png    - test tahminleri ve artıklar
+  oznitelik_onemi.png    - permutation importance ilk 15
+
+Detaylı yorum için README.md dosyasına bakınız.
